@@ -11,6 +11,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -169,19 +170,30 @@ class Vault:
                 raise VaultError(f"{want!r} matches several notes by {label}: {paths}")
         raise VaultError(f"no note found for {want!r}")
 
-    def resolve_link(self, target: str, notes: list[Note] | None = None) -> Note | None:
-        """The note a wikilink target points at, Obsidian-style, or None."""
-        notes = self.notes() if notes is None else notes
-        t = target.strip().lower()
-        t_md = t if t.endswith(".md") else f"{t}.md"
-        exact = [n for n in notes if n.path.lower() == t_md]
-        if exact:
-            return exact[0]
-        suffix = [n for n in notes if n.path.lower().endswith(f"/{t_md}")]
-        if suffix:
-            # Obsidian prefers the shortest path when a bare title is ambiguous.
-            return min(suffix, key=lambda n: (n.path.count("/"), n.path))
-        return None
+    @staticmethod
+    def link_resolver(notes: list[Note]) -> Callable[[str], Note | None]:
+        """A lookup from wikilink target to the note it points at, Obsidian-style.
+
+        Indexes ``notes`` once, so build it once and use it for every link:
+        scanning all notes per link takes minutes on a vault this size.
+        """
+        exact: dict[str, Note] = {}
+        # Every shorter path a link can name: "a/b/c.md" -> "b/c.md", "c.md".
+        suffix: dict[str, Note] = {}
+        # Obsidian prefers the shortest path when a bare title is ambiguous.
+        for n in sorted(notes, key=lambda n: (n.path.count("/"), n.path)):
+            path = n.path.lower()
+            exact.setdefault(path, n)
+            parts = path.split("/")
+            for i in range(1, len(parts)):
+                suffix.setdefault("/".join(parts[i:]), n)
+
+        def resolve(target: str) -> Note | None:
+            t = target.strip().lower()
+            t = t if t.endswith(".md") else f"{t}.md"
+            return exact.get(t) or suffix.get(t)
+
+        return resolve
 
     def files(self) -> set[str]:
         """Every non-hidden file in the vault (attachments, ``.base`` files, notes)."""
@@ -218,15 +230,13 @@ class Vault:
 
     def backlinks(self, note: Note) -> list[Note]:
         notes = self.notes()
+        resolve = self.link_resolver(notes)
         out = []
         for n in notes:
             if n.path == note.path:
                 continue
-            if any(
-                (hit := self.resolve_link(t, notes)) is not None
-                and hit.path == note.path
-                for t in n.links
-            ):
+            hits = (resolve(t) for t in n.links)
+            if any(hit is not None and hit.path == note.path for hit in hits):
                 out.append(n)
         return out
 
