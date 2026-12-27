@@ -343,11 +343,11 @@ def read_note(
     limit = max(1, min(limit, 500))
     offset = max(0, offset)
     end = min(len(lines), offset + limit)
-    notes = v.notes()
+    resolve = v.link_resolver(v.notes())
     links, unresolved = [], []
     files: set[str] | None = None
     for t in n.links:
-        hit = v.resolve_link(t, notes)
+        hit = resolve(t)
         if hit:
             links.append(hit.path)
             continue
@@ -381,14 +381,14 @@ def _person_matcher(v: Vault, person: str) -> Any:
         target: str | None = v.find(person).path
     except VaultError:
         target = None
-    notes = v.notes()
+    resolve = v.link_resolver(v.notes())
     want = person.strip().lower()
 
     def match(n: Note) -> bool:
         for prop in ("people", "author"):
             for value in _notes.as_list(n.frontmatter.get(prop)):
                 for t in _notes.wikilinks(value) or [value]:
-                    hit = v.resolve_link(t, notes)
+                    hit = resolve(t)
                     if (hit and hit.path == target) or t.strip().lower() == want:
                         return True
         return False
@@ -481,11 +481,11 @@ def get_links(note: str) -> dict[str, Any]:
     """Outgoing wikilinks of a note (body and properties), resolved to paths."""
     _s, v = _ctx()
     n = _find(v, note)
-    notes = v.notes()
+    resolve = v.link_resolver(v.notes())
     files = v.files()
     out = []
     for t in n.links:
-        hit = v.resolve_link(t, notes)
+        hit = resolve(t)
         out.append({"target": t, "path": hit.path if hit else v.attachment(t, files)})
     return {"backend": FS, "path": n.path, "links": out}
 
@@ -1061,13 +1061,14 @@ def _fs_relink(
 ) -> int:
     """Rewrite links to ``old`` (resolved against the pre-move ``notes``) to ``new_rel``."""
     target = v.link_text(new_rel, [x for x in notes if x.path != old.path])
+    resolve = v.link_resolver(notes)
     total = 0
     for a in affected:
         path = new_rel if a.path == old.path else a.path
         text = v.read_text(path)
 
         def points_at_old(t: str) -> bool:
-            hit = v.resolve_link(t, notes)
+            hit = resolve(t)
             return hit is not None and hit.path == old.path
 
         new_text, count = _notes.rewrite_links(text, points_at_old, target)
